@@ -12,7 +12,6 @@ urlpatterns = [
 if settings.DEBUG:
     urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
 
-# Media is proxied by the frontend container in the local and Docker deployments.
 urlpatterns += [
     path('media/<path:path>', serve, {'document_root': settings.MEDIA_ROOT}),
 ]

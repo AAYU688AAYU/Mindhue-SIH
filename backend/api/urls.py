@@ -10,7 +10,10 @@ from .views import (
     seed_benchmark_dataset,
     register_hospital,
     login_hospital,
-    get_hospital_me
+    get_hospital_me,
+    google_auth,
+    forgot_password,
+    reset_password,
 )
 
 router = DefaultRouter()
@@ -21,15 +24,13 @@ router.register(r'images', RetinalImageViewSet, basename='image')
 
 urlpatterns = [
     path('', include(router.urls)),
-    
-    # Hospital Multi-Tenant Authentication
     path('auth/register/', register_hospital, name='hospital-register'),
     path('auth/login/', login_hospital, name='hospital-login'),
     path('auth/me/', get_hospital_me, name='hospital-me'),
-    
-    # Analytics & Tele-Simulation
+    path('auth/google/', google_auth, name='hospital-google-auth'),
+    path('auth/forgot-password/', forgot_password, name='hospital-forgot-password'),
+    path('auth/reset-password/', reset_password, name='hospital-reset-password'),
     path('analytics/overview/', get_analytics_overview, name='analytics-overview'),
     path('simulation/run/', run_simulation, name='run-simulation'),
     path('seed-benchmark/', seed_benchmark_dataset, name='seed-benchmark'),
 ]
-

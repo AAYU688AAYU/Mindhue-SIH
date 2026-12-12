@@ -1,7 +1,10 @@
-from django.db import models
+import datetime
+import secrets
 import uuid
 from django.contrib.auth.hashers import make_password, check_password
-import secrets
+from django.db import models
+from django.utils import timezone
+
 
 class HospitalAccount(models.Model):
     HOSPITAL_TYPES = [
@@ -22,6 +25,11 @@ class HospitalAccount(models.Model):
     hospital_type = models.CharField(max_length=20, choices=HOSPITAL_TYPES, default='PHC')
     password_hash = models.CharField(max_length=256)
     auth_token = models.CharField(max_length=128, blank=True, null=True, unique=True)
+    reset_token = models.CharField(max_length=128, blank=True, null=True, help_text="Clinical password reset authorization token or OTP")
+    reset_token_expires_at = models.DateTimeField(blank=True, null=True, help_text="Expiry timestamp for reset authorization")
+    doctor_name = models.CharField(max_length=150, blank=True, null=True, default="Dr. Retinal Specialist", help_text="Attending Physician / Specialist Name")
+    medical_reg_no = models.CharField(max_length=50, blank=True, null=True, default="NMC-2024-MED-09821", help_text="National Medical Commission / State Council Registration No.")
+    auth_provider = models.CharField(max_length=30, default='credentials', help_text="Authentication Provider (credentials / google / abdm)")
     is_active = models.BooleanField(default=True)
     registered_at = models.DateTimeField(auto_now_add=True)
 
@@ -38,6 +46,20 @@ class HospitalAccount(models.Model):
         self.auth_token = token
         self.save(update_fields=['auth_token'])
         return token
+
+    def generate_reset_token(self):
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        self.reset_token = otp
+        self.reset_token_expires_at = timezone.now() + datetime.timedelta(minutes=30)
+        self.save(update_fields=['reset_token', 'reset_token_expires_at'])
+        return otp
+
+    def verify_reset_token(self, token):
+        if not self.reset_token or not self.reset_token_expires_at:
+            return False
+        if timezone.now() > self.reset_token_expires_at:
+            return False
+        return self.reset_token.strip() == str(token).strip()
 
     def __str__(self):
         return f"{self.name} [{self.hospital_id}] ({self.district}, {self.state})"
@@ -69,13 +91,8 @@ class DistrictCenter(models.Model):
         return f"{self.name} ({self.district}, {self.state})"
 
 
-
 class Patient(models.Model):
-    GENDER_CHOICES = [
-        ('M', 'Male'),
-        ('F', 'Female'),
-        ('O', 'Other'),
-    ]
+    GENDER_CHOICES = [('M', 'Male'), ('F', 'Female'), ('O', 'Other')]
     DIABETES_CHOICES = [
         ('TYPE1', 'Type 1 Diabetes Mellitus'),
         ('TYPE2', 'Type 2 Diabetes Mellitus'),
@@ -94,8 +111,7 @@ class Patient(models.Model):
     village_or_city = models.CharField(max_length=150, default='Rural Block')
     district_center = models.ForeignKey(DistrictCenter, on_delete=models.SET_NULL, null=True, related_name='patients')
     hospital_account = models.ForeignKey(HospitalAccount, on_delete=models.SET_NULL, null=True, blank=True, related_name='patients')
-    
-    # Clinical History
+
     diabetes_type = models.CharField(max_length=20, choices=DIABETES_CHOICES, default='TYPE2')
     diabetes_duration_years = models.FloatField(default=5.0)
     hba1c_level = models.FloatField(default=8.2, help_text="Latest HbA1c in %")
@@ -137,7 +153,6 @@ class ScreeningSession(models.Model):
     session_code = models.CharField(max_length=50, unique=True)
     district_center = models.ForeignKey(DistrictCenter, on_delete=models.SET_NULL, null=True)
     screener_name = models.CharField(max_length=150, default='ASHA / Community Health Officer')
-
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='PENDING_AI')
     referral_recommendation = models.CharField(max_length=30, choices=REFERRAL_CHOICES, default='ROUTINE_12MO')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -163,15 +178,12 @@ class RetinalImage(models.Model):
     eye = models.CharField(max_length=2, choices=EYE_CHOICES, default='OD')
     raw_image = models.ImageField(upload_to='fundus/raw/%Y/%m/%d/')
     enhanced_image = models.ImageField(upload_to='fundus/enhanced/%Y/%m/%d/', blank=True, null=True)
-    
-    # Image Quality Assessment Metrics
     iqa_focus_score = models.FloatField(default=85.0, help_text="Laplacian gradient sharpness 0-100")
     iqa_illumination_score = models.FloatField(default=88.0, help_text="Histogram uniformity and dynamic range 0-100")
     iqa_fov_score = models.FloatField(default=92.0, help_text="Field of View and optic disc visibility 0-100")
     iqa_overall_score = models.FloatField(default=88.3, help_text="Combined quality score 0-100")
     quality_grade = models.CharField(max_length=20, choices=QUALITY_CHOICES, default='GRADEABLE')
     recapture_feedback_text = models.TextField(blank=True, default="Image quality adequate for diagnostic grading.")
-    
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -200,34 +212,24 @@ class AIAnalysis(models.Model):
     referable_dr = models.BooleanField(default=False, help_text="True if ICDR >= 2 or DME present")
     referable_confidence = models.FloatField(default=0.95, help_text="Calibrated Bayesian confidence score 0.0-1.0")
     grade_probabilities = models.JSONField(default=dict, help_text="Probability vector for all 5 ICDR classes")
-    
-    # Anatomical & Clinical Biomarkers
     optic_disc_detected = models.BooleanField(default=True)
     optic_cup_disc_ratio = models.FloatField(default=0.35, help_text="Vertical CDR for glaucoma risk")
     glaucoma_suspect = models.BooleanField(default=False)
     fovea_located = models.BooleanField(default=True)
     macular_edema_risk = models.CharField(max_length=20, choices=CSME_LEVELS, default='NONE')
-    
-    # Lesion Counts & Statistics
     microaneurysms_count = models.IntegerField(default=0)
     hard_exudates_count = models.IntegerField(default=0)
     hemorrhages_count = models.IntegerField(default=0)
     cotton_wool_spots_count = models.IntegerField(default=0)
     neovascularization_detected = models.BooleanField(default=False)
     quadrant_4_2_1_rule_met = models.BooleanField(default=False, help_text="Meets ICDR 4-2-1 criteria for Severe NPDR")
-    
-    # Visual Explainability Artifacts
     gradcam_heatmap_image = models.ImageField(upload_to='fundus/gradcam/%Y/%m/%d/', blank=True, null=True)
     vessel_map_image = models.ImageField(upload_to='fundus/vessels/%Y/%m/%d/', blank=True, null=True)
     lesions_map_image = models.ImageField(upload_to='fundus/lesions/%Y/%m/%d/', blank=True, null=True)
-
-    # MinIO Object Storage Reference (Disorder-partitioned storage)
     minio_raw_path = models.CharField(max_length=500, blank=True, null=True, help_text="MinIO URI for raw fundus image")
     minio_enhanced_path = models.CharField(max_length=500, blank=True, null=True, help_text="MinIO URI for enhanced image")
     minio_gradcam_path = models.CharField(max_length=500, blank=True, null=True, help_text="MinIO URI for Grad-CAM overlay")
     minio_disorder_folder = models.CharField(max_length=200, blank=True, null=True, help_text="MinIO disorder phase folder")
-    
-    # Clinical Explanation Summary
     clinical_explanation = models.TextField(default="No microaneurysms, hemorrhages or exudates detected. Retinal vasculature healthy.")
     analyzed_at = models.DateTimeField(auto_now_add=True)
 

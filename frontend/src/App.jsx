@@ -1,22 +1,30 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
-import Header from './components/layout/Header';
-import Sidebar from './components/layout/Sidebar';
-import ErrorBoundary from './components/common/ErrorBoundary';
-import ClinicalLoadingSkeleton from './components/common/ClinicalLoadingSkeleton';
-import { apiClient } from './api/client';
+import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import Header from './components/Header';
+import Sidebar from './components/Sidebar';
+import ErrorBoundary from './components/ErrorBoundary';
+import LoadingSkeleton from './components/LoadingSkeleton';
+import { apiClient } from './api';
 
-// 7 Unified Primary Clinical Modules - Dynamic Code-Split Lazy Imports
-const DashboardView = lazy(() => import('./components/dashboard/DashboardView'));
-const NewAnalysisView = lazy(() => import('./components/analysis/NewAnalysisView'));
-const PatientReportsView = lazy(() => import('./components/reports/PatientReportsView'));
-const AIAgentWorkstationView = lazy(() => import('./components/agent/AIAgentWorkstationView'));
-const FindSpecialistView = lazy(() => import('./components/specialist/FindSpecialistView'));
-const AIAssistantView = lazy(() => import('./components/assistant/AIAssistantView'));
-const AboutView = lazy(() => import('./components/about/AboutView'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const NewAnalysis = lazy(() => import('./pages/NewAnalysis'));
+const PatientReports = lazy(() => import('./pages/PatientReports'));
+const Workstation = lazy(() => import('./pages/Workstation'));
+const Specialists = lazy(() => import('./pages/Specialists'));
+const Assistant = lazy(() => import('./pages/Assistant'));
+const About = lazy(() => import('./pages/About'));
 
-// Modals - Code-Split Lazy Imports
-const ClinicalReportModal = lazy(() => import('./components/modals/ClinicalReportModal'));
-const HospitalAuthModal = lazy(() => import('./components/auth/HospitalAuthModal'));
+const ReportModal = lazy(() => import('./components/ReportModal'));
+const AuthModal = lazy(() => import('./components/AuthModal'));
+
+function readStoredHospital() {
+  try {
+    const token = localStorage.getItem('mindhue_token');
+    const raw = localStorage.getItem('mindhue_hospital');
+    return token && raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -28,38 +36,13 @@ export default function App() {
   const [analyticsStats, setAnalyticsStats] = useState(null);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
-
-  // Hospital Authentication State
-  const [hospital, setHospital] = useState(null);
+  const [hospital, setHospital] = useState(readStoredHospital);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-
-  // Modals state
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [reportSession, setReportSession] = useState(null);
 
-  // Load initial data and verify hospital session
-  const loadInitialData = async () => {
+  const refreshData = useCallback(async () => {
     try {
-      const savedToken = localStorage.getItem('mindhue_token');
-      const savedHosp = localStorage.getItem('mindhue_hospital');
-
-      if (savedToken && savedHosp) {
-        try {
-          setHospital(JSON.parse(savedHosp));
-        } catch (e) {
-          console.error('Error parsing stored hospital profile:', e);
-        }
-      } else {
-        // Fetch default active hospital account
-        apiClient.getHospitalMe()
-          .then(res => {
-            if (res.authenticated && res.hospital) {
-              setHospital(res.hospital);
-            }
-          })
-          .catch(() => {});
-      }
-
       const [centersData, screeningsData, statsData] = await Promise.all([
         apiClient.getCenters(),
         apiClient.getScreenings(),
@@ -67,42 +50,58 @@ export default function App() {
       ]);
 
       setCenters(centersData || []);
-      if (centersData && centersData.length > 0) {
-        setSelectedCenter(centersData[0]);
-      }
-
+      if (centersData?.length > 0) setSelectedCenter(centersData[0]);
       setScreenings(screeningsData || []);
-      if (screeningsData && screeningsData.length > 0) {
-        setActiveSessionId(screeningsData[0].id);
-      }
-
+      if (screeningsData?.length > 0) setActiveSessionId(prev => prev || screeningsData[0].id);
       setAnalyticsStats(statsData || null);
     } catch (err) {
-      console.error('Error loading initial clinical telemetry:', err);
+      console.error('Error loading clinical telemetry:', err);
     } finally {
       setIsInitialLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadInitialData();
   }, []);
 
-  // Fetch deep session details when activeSessionId changes
   useEffect(() => {
-    if (activeSessionId) {
-      apiClient.getScreeningDetail(activeSessionId)
-        .then(data => setActiveSessionDetail(data))
-        .catch(err => console.error('Failed to load session details:', err));
+    let active = true;
+    if (!readStoredHospital()) {
+      apiClient.getHospitalMe()
+        .then(res => {
+          if (active && res.authenticated && res.hospital) setHospital(res.hospital);
+        })
+        .catch(() => {});
     }
+    Promise.all([
+      apiClient.getCenters(),
+      apiClient.getScreenings(),
+      apiClient.getAnalyticsOverview()
+    ])
+      .then(([centersData, screeningsData, statsData]) => {
+        if (!active) return;
+        setCenters(centersData || []);
+        if (centersData?.length > 0) setSelectedCenter(centersData[0]);
+        setScreenings(screeningsData || []);
+        if (screeningsData?.length > 0) setActiveSessionId(screeningsData[0].id);
+        setAnalyticsStats(statsData || null);
+      })
+      .catch(err => console.error('Error loading initial clinical telemetry:', err))
+      .finally(() => {
+        if (active) setIsInitialLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    apiClient.getScreeningDetail(activeSessionId)
+      .then(setActiveSessionDetail)
+      .catch(err => console.error('Failed to load session details:', err));
   }, [activeSessionId]);
 
-  // Handlers for Hospital Auth
   const handleLoginSuccess = (hospData, token) => {
     setHospital(hospData);
     localStorage.setItem('mindhue_token', token);
     localStorage.setItem('mindhue_hospital', JSON.stringify(hospData));
-    loadInitialData();
+    refreshData();
   };
 
   const handleLogoutHospital = () => {
@@ -111,7 +110,6 @@ export default function App() {
     localStorage.removeItem('mindhue_hospital');
   };
 
-  // Handlers for screening workflow
   const handleSelectSession = (sessionId) => {
     setActiveSessionId(sessionId);
     setActiveTab('ai-agent');
@@ -128,44 +126,33 @@ export default function App() {
   };
 
   const handleCreatePatient = async (patientData) => {
-    try {
-      // Clean district center ID (avoid empty string which can fail validation)
-      const centerId = patientData.district_center || selectedCenter?.id || centers?.[0]?.id || null;
+    const centerId = patientData.district_center || selectedCenter?.id || centers?.[0]?.id || null;
+    const uniqueSuffix = `${Date.now().toString().slice(-4)}${Math.floor(100 + Math.random() * 900)}`;
+    const mrn = patientData.mrn && !patientData.mrn.match(/^MRN-2026-\d{3}$/)
+      ? patientData.mrn
+      : `MRN-2026-${uniqueSuffix}`;
 
-      // Generate collision-free MRN
-      const uniqueSuffix = `${Date.now().toString().slice(-4)}${Math.floor(100 + Math.random() * 900)}`;
-      const mrn = patientData.mrn && !patientData.mrn.match(/^MRN-2026-\d{3}$/)
-        ? patientData.mrn
-        : `MRN-2026-${uniqueSuffix}`;
+    const newPatient = await apiClient.createPatient({
+      ...patientData,
+      mrn,
+      district_center: centerId,
+      hospital_account: hospital?.id || null
+    });
 
-      const newPatient = await apiClient.createPatient({
-        ...patientData,
-        mrn,
-        district_center: centerId,
-        hospital_account: hospital?.id || null
-      });
+    const newSession = await apiClient.createScreeningSession({
+      patient: newPatient.id,
+      session_code: `SESS-${newPatient.mrn}`,
+      district_center: newPatient.district_center || centerId,
+      hospital_account: hospital?.id || null
+    });
 
-      const sessionCode = `SESS-${newPatient.mrn}`;
-      const newSession = await apiClient.createScreeningSession({
-        patient: newPatient.id,
-        session_code: sessionCode,
-        district_center: newPatient.district_center || centerId,
-        hospital_account: hospital?.id || null
-      });
-
-      const updatedScreenings = await apiClient.getScreenings();
-      setScreenings(updatedScreenings);
-      return newSession;
-    } catch (err) {
-      console.error('Error creating patient intake session:', err);
-      throw err;
-    }
+    setScreenings(await apiClient.getScreenings());
+    return newSession;
   };
 
   const handleValidateSession = async (sessionId, validationData) => {
     const updated = await apiClient.validateSession(sessionId, validationData);
     setActiveSessionDetail(updated);
-
     const [updatedScreenings, updatedStats] = await Promise.all([
       apiClient.getScreenings(),
       apiClient.getAnalyticsOverview()
@@ -178,7 +165,7 @@ export default function App() {
     setIsSeeding(true);
     try {
       await apiClient.seedBenchmark();
-      await loadInitialData();
+      await refreshData();
     } catch (err) {
       console.error('Error seeding benchmark dataset:', err);
     } finally {
@@ -189,16 +176,13 @@ export default function App() {
   const pendingCount = screenings.filter(s => s.status === 'AI_GRADED' || s.status === 'PENDING_AI').length;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans selection:bg-[#005eb8] selection:text-white">
-      
-      {/* Top subtle clinical synchronization progress bar */}
+    <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col font-sans selection:bg-[#005eb8] selection:text-white">
       {isInitialLoading && (
         <div className="h-1 w-full bg-blue-100 overflow-hidden fixed top-0 left-0 z-50">
-          <div className="h-full bg-[#005eb8] animate-pulse w-full origin-left" />
+          <div className="h-full bg-gradient-to-r from-[#005eb8] via-[#0ea5e9] to-[#003087] animate-pulse w-full origin-left" />
         </div>
       )}
 
-      {/* Official WHO Header */}
       <Header
         centers={centers}
         selectedCenter={selectedCenter}
@@ -211,10 +195,7 @@ export default function App() {
         onLogoutHospital={handleLogoutHospital}
       />
 
-      {/* Main Workspace Layout */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-        
-        {/* Navigation Sidebar: 7 Core Modules */}
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
@@ -223,14 +204,11 @@ export default function App() {
           onOpenAuthModal={() => setIsAuthModalOpen(true)}
         />
 
-        {/* Tab Content Area Protected by ErrorBoundary & Suspense */}
-        <main className="flex-1 p-4 lg:p-6 overflow-y-auto max-h-[calc(100vh-95px)] bg-slate-50">
+        <main className="flex-1 p-4 lg:p-7 overflow-y-auto max-h-[calc(100vh-90px)] bg-[#f8fafc] bg-[radial-gradient(ellipse_80%_80%_at_50%_-10%,rgba(14,165,233,0.06),rgba(248,250,252,0))]">
           <ErrorBoundary>
-            <Suspense fallback={<ClinicalLoadingSkeleton />}>
-              
-              {/* 1. DASHBOARD */}
+            <Suspense fallback={<LoadingSkeleton />}>
               {activeTab === 'dashboard' && (
-                <DashboardView
+                <Dashboard
                   stats={analyticsStats}
                   screenings={screenings}
                   hospital={hospital}
@@ -239,13 +217,10 @@ export default function App() {
                   onOpenReport={handleViewReport}
                 />
               )}
-
-              {/* 2. NEW ANALYSIS */}
               {activeTab === 'new-analysis' && (
-                <NewAnalysisView
+                <NewAnalysis
                   centers={centers}
                   selectedCenter={selectedCenter}
-                  hospital={hospital}
                   onSubmitNewPatient={handleCreatePatient}
                   onAnalysisComplete={(sessionId) => {
                     if (sessionId) setActiveSessionId(sessionId);
@@ -253,19 +228,11 @@ export default function App() {
                   }}
                 />
               )}
-
-              {/* 3. PATIENT REPORTS */}
               {activeTab === 'patient-reports' && (
-                <PatientReportsView
-                  screenings={screenings}
-                  onSelectSession={handleSelectSession}
-                  onViewReport={handleViewReport}
-                />
+                <PatientReports screenings={screenings} onSelectSession={handleSelectSession} onViewReport={handleViewReport} />
               )}
-
-              {/* 4. AI ANALYSIS AGENT */}
               {activeTab === 'ai-agent' && (
-                <AIAgentWorkstationView
+                <Workstation
                   session={activeSessionDetail || screenings[0]}
                   onBack={() => setActiveTab('dashboard')}
                   onValidate={handleValidateSession}
@@ -273,49 +240,22 @@ export default function App() {
                   onRunSimulation={apiClient.runSimulation}
                 />
               )}
-
-              {/* 5. FIND SPECIALIZATION */}
-              {activeTab === 'find-specialist' && (
-                <FindSpecialistView
-                  hospital={hospital}
-                />
-              )}
-
-              {/* 6. AI ASSISTANT */}
-              {activeTab === 'ai-assistant' && (
-                <AIAssistantView />
-              )}
-
-              {/* 7. ABOUT */}
-              {activeTab === 'about' && (
-                <AboutView />
-              )}
-
+              {activeTab === 'find-specialist' && <Specialists hospital={hospital} />}
+              {activeTab === 'ai-assistant' && <Assistant />}
+              {activeTab === 'about' && <About />}
             </Suspense>
           </ErrorBoundary>
         </main>
-
       </div>
 
-      {/* Code-Split Modals */}
       <Suspense fallback={null}>
         {isAuthModalOpen && (
-          <HospitalAuthModal
-            isOpen={isAuthModalOpen}
-            onClose={() => setIsAuthModalOpen(false)}
-            onLoginSuccess={handleLoginSuccess}
-          />
+          <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} onLoginSuccess={handleLoginSuccess} />
         )}
-
         {isReportModalOpen && (
-          <ClinicalReportModal
-            isOpen={isReportModalOpen}
-            onClose={() => setIsReportModalOpen(false)}
-            session={reportSession}
-          />
+          <ReportModal isOpen={isReportModalOpen} onClose={() => setIsReportModalOpen(false)} session={reportSession} />
         )}
       </Suspense>
-
     </div>
   );
 }

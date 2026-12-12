@@ -1,7 +1,4 @@
 services:
-  # -------------------------------------------------------------
-  # PostgreSQL Database Service
-  # -------------------------------------------------------------
   db:
     image: postgres:15-alpine
     container_name: mindhue_postgres
@@ -20,9 +17,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # -------------------------------------------------------------
-  # Django REST API Backend Service
-  # -------------------------------------------------------------
   backend:
     build:
       context: ./backend
@@ -46,9 +40,6 @@ services:
       db:
         condition: service_healthy
 
-  # -------------------------------------------------------------
-  # React + Vite Frontend (Nginx) Service
-  # -------------------------------------------------------------
   frontend:
     build:
       context: ./frontend

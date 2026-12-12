@@ -7,15 +7,17 @@ from .models import (
     RetinalImage,
     AIAnalysis,
     ClinicalValidation,
-    DistrictSimulationRun
+    DistrictSimulationRun,
 )
+
 
 class HospitalAccountSerializer(serializers.ModelSerializer):
     class Meta:
         model = HospitalAccount
         fields = [
             'id', 'hospital_id', 'name', 'email', 'contact_number',
-            'district', 'state', 'hospital_type', 'is_active', 'registered_at'
+            'district', 'state', 'hospital_type', 'is_active', 'registered_at',
+            'doctor_name', 'medical_reg_no', 'auth_provider',
         ]
 
 
@@ -27,22 +29,56 @@ class HospitalRegisterSerializer(serializers.Serializer):
     district = serializers.CharField(max_length=100)
     state = serializers.CharField(max_length=100, default='Maharashtra')
     hospital_type = serializers.CharField(max_length=20, default='PHC')
+    doctor_name = serializers.CharField(max_length=150, required=False, default="Dr. Retinal Specialist")
+    medical_reg_no = serializers.CharField(max_length=50, required=False, default="NMC-2024-MED-09821")
     password = serializers.CharField(write_only=True, min_length=6)
 
     def validate_hospital_id(self, value):
-        if HospitalAccount.objects.filter(hospital_id__iexact=value).exists():
-            raise serializers.ValidationError("Hospital ID already registered. Please choose another or login.")
-        return value
+        if HospitalAccount.objects.filter(hospital_id__iexact=value.strip()).exists():
+            raise serializers.ValidationError("Hospital ID already registered.")
+        return value.strip()
 
     def validate_email(self, value):
-        if HospitalAccount.objects.filter(email__iexact=value).exists():
-            raise serializers.ValidationError("Email already registered with another hospital.")
-        return value
+        if HospitalAccount.objects.filter(email__iexact=value.strip()).exists():
+            raise serializers.ValidationError("Email already registered.")
+        return value.strip().lower()
 
 
 class HospitalLoginSerializer(serializers.Serializer):
-    hospital_id = serializers.CharField(max_length=50)
+    hospital_id = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    email = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    identifier = serializers.CharField(max_length=150, required=False, allow_blank=True)
     password = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        ident = attrs.get('identifier') or attrs.get('email') or attrs.get('hospital_id')
+        if not ident or not ident.strip():
+            raise serializers.ValidationError({"identifier": "Please provide Hospital ID or Email."})
+        attrs['resolved_identifier'] = ident.strip()
+        return attrs
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.CharField(max_length=150)
+
+    def validate_email(self, value):
+        if not value or not value.strip():
+            raise serializers.ValidationError("Please provide your registered Email or Hospital ID.")
+        return value.strip()
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    email = serializers.CharField(max_length=150)
+    token = serializers.CharField(max_length=50)
+    new_password = serializers.CharField(write_only=True, min_length=6)
+
+
+class GoogleAuthSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    name = serializers.CharField(max_length=200, required=False, default='Verified Healthcare Specialist')
+    google_id = serializers.CharField(max_length=100, required=False, default='')
+    district = serializers.CharField(max_length=100, required=False, default='New Delhi')
+    state = serializers.CharField(max_length=100, required=False, default='Delhi')
 
 
 class DistrictCenterSerializer(serializers.ModelSerializer):
@@ -51,7 +87,6 @@ class DistrictCenterSerializer(serializers.ModelSerializer):
     class Meta:
         model = DistrictCenter
         fields = '__all__'
-
 
 
 class ClinicalValidationSerializer(serializers.ModelSerializer):
@@ -77,17 +112,17 @@ class RetinalImageSerializer(serializers.ModelSerializer):
         model = RetinalImage
         fields = '__all__'
 
+    def _build_url(self, field):
+        if not field:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(field.url) if request else field.url
+
     def get_raw_image_url(self, obj):
-        if obj.raw_image:
-            request = self.context.get('request')
-            return request.build_absolute_uri(obj.raw_image.url) if request else obj.raw_image.url
-        return None
+        return self._build_url(obj.raw_image)
 
     def get_enhanced_image_url(self, obj):
-        if obj.enhanced_image:
-            request = self.context.get('request')
-            return request.build_absolute_uri(obj.enhanced_image.url) if request else obj.enhanced_image.url
-        return None
+        return self._build_url(obj.enhanced_image)
 
 
 class PatientSerializer(serializers.ModelSerializer):
@@ -122,10 +157,7 @@ class ScreeningSessionSerializer(serializers.ModelSerializer):
         return max(grades) if grades else 0
 
     def get_referable_flag(self, obj):
-        for img in obj.images.all():
-            if hasattr(img, 'ai_analysis') and img.ai_analysis.referable_dr:
-                return True
-        return False
+        return any(hasattr(img, 'ai_analysis') and img.ai_analysis.referable_dr for img in obj.images.all())
 
 
 class ScreeningSessionDetailSerializer(serializers.ModelSerializer):

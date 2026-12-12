@@ -1,7 +1,4 @@
 services:
-  # -------------------------------------------------------------
-  # MindHue Django REST API Web Service on Render
-  # -------------------------------------------------------------
   - type: web
     name: mindhue-backend
     runtime: python
@@ -24,9 +21,6 @@ services:
           name: mindhue-postgres
           property: connectionString
 
-# -------------------------------------------------------------
-# Managed PostgreSQL Database on Render (Optional / Recommended)
-# -------------------------------------------------------------
 databases:
   - name: mindhue-postgres
     plan: free

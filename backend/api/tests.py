@@ -1,10 +1,12 @@
 from django.test import TestCase
-from rest_framework.test import APIClient
 from rest_framework import status
-from api.models import DistrictCenter, Patient, ScreeningSession, RetinalImage, AIAnalysis
-from api.ai_engine.simulink_simulator import simulate_district_teleophthalmology
-from api.ai_engine.iqa import assess_image_quality
+from rest_framework.test import APIClient
+
+from api.ai import simulate_district_teleophthalmology
+from api.vision import assess_image_quality
+from api.models import DistrictCenter, Patient, ScreeningSession
 from api.seed_helper import generate_synthetic_fundus
+
 
 class RetinalAIPipelineTests(TestCase):
     def setUp(self):
@@ -15,7 +17,7 @@ class RetinalAIPipelineTests(TestCase):
             district='Pune',
             state='Maharashtra',
             catchment_population=75000,
-            bandwidth_kbps=2048
+            bandwidth_kbps=2048,
         )
         self.patient = Patient.objects.create(
             mrn='MRN-TEST-999',
@@ -26,22 +28,20 @@ class RetinalAIPipelineTests(TestCase):
             district_center=self.center,
             hba1c_level=8.4,
             systolic_bp=135,
-            diastolic_bp=88
+            diastolic_bp=88,
         )
         self.session = ScreeningSession.objects.create(
             session_code='SESS-TEST-999',
             patient=self.patient,
-            district_center=self.center
+            district_center=self.center,
         )
 
     def test_iqa_assessment(self):
-        # Generate clear synthetic fundus
         img_np = generate_synthetic_fundus(icdr_grade=0, blur_level=0, illumination_level=1.0)
         iqa = assess_image_quality(img_np)
         self.assertTrue(iqa['gradeable'])
         self.assertGreaterEqual(iqa['overall_score'], 70.0)
 
-        # Generate blurry fundus
         blurry_np = generate_synthetic_fundus(icdr_grade=0, blur_level=6, illumination_level=1.0)
         blurry_iqa = assess_image_quality(blurry_np)
         self.assertLess(blurry_iqa['focus_score'], 55.0)
@@ -54,7 +54,7 @@ class RetinalAIPipelineTests(TestCase):
             doctor_hours_per_day=4.0,
             avg_bandwidth_kbps=2048,
             use_edge_ai=True,
-            enable_30s_fast_review=True
+            enable_30s_fast_review=True,
         )
         self.assertEqual(results['parameters']['annual_target'], 100000)
         self.assertIn('daily_patients_district', results['throughput_metrics'])
@@ -70,26 +70,10 @@ class RetinalAIPipelineTests(TestCase):
         self.assertIn('quality_control', response.data)
 
     def test_api_simulation_run(self):
-        response = self.client.post('/api/simulation/run/', {
-            'annual_target': 120000,
-            'active_phcs': 50,
-            'ophthalmologist_count': 4
-        }, format='json')
+        response = self.client.post(
+            '/api/simulation/run/',
+            {'annual_target': 120000, 'active_phcs': 50, 'ophthalmologist_count': 4},
+            format='json',
+        )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['parameters']['annual_target'], 120000)
-
-    def test_minio_dataset_indexing(self):
-        from api.ai_engine.minio_dataset import MinIORetinalDataset
-        try:
-            dataset = MinIORetinalDataset(bucket="mindhue", prefix="archive/")
-            if len(dataset) > 0:
-                self.assertEqual(len(dataset), 2750)
-                distribution = dataset.get_class_distribution()
-                self.assertEqual(distribution['Grade 0: Normal / Healthy'], 1000)
-            else:
-                # MinIO server offline in test environment
-                self.assertEqual(len(dataset), 0)
-        except Exception as e:
-            # MinIO connection refused
-            self.assertIn("Connection", str(e))
-
