@@ -4,14 +4,23 @@ import os
 from typing import Any, Dict, Union
 
 import numpy as np
-import torch
-import torch.nn as nn
-import torchvision.transforms as T
 from django.conf import settings
 from django.core.files.base import ContentFile
 from minio import Minio
 from PIL import Image
-from torchvision.models import efficientnet_v2_s
+
+try:
+    import torch
+    import torch.nn as nn
+    import torchvision.transforms as T
+    from torchvision.models import efficientnet_v2_s
+    TORCH_AVAILABLE = True
+except ImportError:
+    torch = None
+    nn = None
+    T = None
+    efficientnet_v2_s = None
+    TORCH_AVAILABLE = False
 
 from .vision import (
     assess_fundus_landmarks,
@@ -59,24 +68,30 @@ GRADE_CALIBRATION = [
 ]
 
 
-class MultiTaskHeadModel(nn.Module):
-    def __init__(self, in_features=1280):
-        super().__init__()
-        base = efficientnet_v2_s(weights=None)
-        self.features = base.features
-        self.avgpool = base.avgpool
-        self.head_5class = nn.Sequential(nn.Dropout(p=0.3), nn.Linear(in_features, 5))
-        self.head_binary = nn.Sequential(nn.Dropout(p=0.3), nn.Linear(in_features, 1))
+if TORCH_AVAILABLE:
+    class MultiTaskHeadModel(nn.Module):
+        def __init__(self, in_features=1280):
+            super().__init__()
+            base = efficientnet_v2_s(weights=None)
+            self.features = base.features
+            self.avgpool = base.avgpool
+            self.head_5class = nn.Sequential(nn.Dropout(p=0.3), nn.Linear(in_features, 5))
+            self.head_binary = nn.Sequential(nn.Dropout(p=0.3), nn.Linear(in_features, 1))
 
-    def forward(self, x):
-        feat = torch.flatten(self.avgpool(self.features(x)), 1)
-        return self.head_5class(feat), self.head_binary(feat)
+        def forward(self, x):
+            feat = torch.flatten(self.avgpool(self.features(x)), 1)
+            return self.head_5class(feat), self.head_binary(feat)
+else:
+    class MultiTaskHeadModel:
+        pass
 
 
 class ClinicalDRClassifier:
     _instance = None
 
     def __init__(self, checkpoint_path: str = DEFAULT_CHECKPOINT_PATH, device: str = None):
+        if not TORCH_AVAILABLE:
+            raise RuntimeError("PyTorch is not available in this environment.")
         if device is None:
             if torch.backends.mps.is_available():
                 self.device = torch.device("mps")
@@ -109,7 +124,7 @@ class ClinicalDRClassifier:
         model.classifier = nn.Sequential(nn.Dropout(p=0.4, inplace=True), nn.Linear(in_features, 5))
         return model
 
-    def _load_model(self) -> nn.Module:
+    def _load_model(self):
         if not os.path.exists(self.checkpoint_path):
             return self._build_single_head().to(self.device).eval()
 
@@ -126,7 +141,7 @@ class ClinicalDRClassifier:
         model.load_state_dict(state_dict)
         return model.to(self.device).eval()
 
-    def preprocess_image(self, image_input: Union[str, bytes, np.ndarray, Image.Image]) -> torch.Tensor:
+    def preprocess_image(self, image_input: Union[str, bytes, np.ndarray, Image.Image]):
         if isinstance(image_input, str):
             pil_img = Image.open(image_input).convert("RGB")
         elif isinstance(image_input, (bytes, bytearray)):
@@ -209,7 +224,7 @@ def classify_icdr_severity(lesion_info, quality_info, image_input=None):
         rule_exp = "Normal retinal fundus. No microaneurysms, hemorrhages, or exudative lesions detected."
 
     dl_probs = None
-    if image_input is not None:
+    if image_input is not None and TORCH_AVAILABLE:
         try:
             dl_result = ClinicalDRClassifier.get_instance().predict(image_input, use_tta=False)
             dl_probs = [dl_result["grade_probabilities"][k] for k in sorted(dl_result["grade_probabilities"].keys())]
